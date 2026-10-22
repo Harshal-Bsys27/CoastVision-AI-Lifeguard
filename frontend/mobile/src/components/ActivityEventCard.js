@@ -24,6 +24,9 @@ function ActivityEventCard({ event, onRespond, responding = false, responded = f
           {event.category === "high_crowd_alert" ? (
             <Text style={[styles.category, { color: accent }]}>High Crowd Alert</Text>
           ) : null}
+          {event.category === "emergency_sos" ? (
+            <Text style={[styles.category, { color: accent }]}>Emergency SOS</Text>
+          ) : null}
           <Text style={styles.meta}>Zone {event.zone}</Text>
           {event.subtitle ? <Text style={styles.meta}>{event.subtitle}</Text> : null}
           <Text style={styles.time}>{formatTimestamp(event.timestamp)}</Text>
@@ -42,7 +45,7 @@ function ActivityEventCard({ event, onRespond, responding = false, responded = f
                 >
                   Acknowledge
                 </Button>}
-                {(normalizedStatus === "" || normalizedStatus === "acknowledged") && <Button
+                {!normalizedStatus && <Button
                   mode="contained-tonal"
                   compact
                   icon="run-fast"
@@ -154,4 +157,3 @@ const styles = StyleSheet.create({
     letterSpacing: 0.1,
   },
 });
-
