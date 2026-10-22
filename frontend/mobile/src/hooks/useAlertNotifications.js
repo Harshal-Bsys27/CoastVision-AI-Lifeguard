@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import { isDrowningAlert } from "../utils/format";
 import { logInfo } from "../utils/logger";
 
-export function useAlertNotifications(alerts, enabled = true) {
+export function useAlertNotifications(alerts, enabled = true, vibrationEnabled = true) {
   const lastSeenKeyRef = useRef(null);
 
   useEffect(() => {
@@ -20,11 +20,10 @@ export function useAlertNotifications(alerts, enabled = true) {
     if (key === lastSeenKeyRef.current) return;
     lastSeenKeyRef.current = key;
 
-    if (!isDrowningAlert(latest)) return;
+    if (!isDrowningAlert(latest) || !vibrationEnabled) return;
 
     logInfo("Drowning alert — vibration triggered", { zone: latest?.zone, label: latest?.label });
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-  }, [alerts, enabled]);
+  }, [alerts, enabled, vibrationEnabled]);
 }
-

@@ -55,9 +55,20 @@ export function useLifeguardAlertStream(baseUrl, lifeguardId, sessionToken, onEv
         });
       };
 
-      xhr.onerror = () => scheduleReconnect();
+      xhr.onerror = () => {
+        if (xhr.status === 401 || xhr.status === 403) {
+          onEventRef.current?.({ type: "session_expired" });
+          return;
+        }
+        scheduleReconnect();
+      };
       xhr.onloadend = () => {
-        if (active && xhr.status !== 0) scheduleReconnect();
+        if (!active || xhr.status === 0) return;
+        if (xhr.status === 401 || xhr.status === 403) {
+          onEventRef.current?.({ type: "session_expired" });
+          return;
+        }
+        scheduleReconnect();
       };
 
       xhr.send();
@@ -80,4 +91,3 @@ export function useLifeguardAlertStream(baseUrl, lifeguardId, sessionToken, onEv
     };
   }, [baseUrl, lifeguardId, sessionToken, enabled]);
 }
-

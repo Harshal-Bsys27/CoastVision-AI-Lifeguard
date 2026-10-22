@@ -6,10 +6,17 @@ import {
   STORAGE_LIFEGUARD_KEY,
   STORAGE_SESSION_TOKEN_KEY,
   STORAGE_STREAM_QUALITY_KEY,
+  STORAGE_ALERT_PREFERENCES_KEY,
 } from "../shared/constants";
 import { logInfo } from "../utils/logger";
 
 const ApiContext = createContext(null);
+const sessionProfileCache = new Map();
+const DEFAULT_ALERT_PREFERENCES = {
+  voiceAnnouncements: true,
+  vibration: true,
+  alertSound: true,
+};
 
 function isExpoMetroUrl(url) {
   try {
@@ -29,7 +36,9 @@ export function ApiProvider({ children }) {
   const [sessionToken, setSessionToken] = useState("");
   const [lifeguard, setLifeguard] = useState(null);
   const [streamQuality, setStreamQuality] = useState("10");
+  const [alertPreferences, setAlertPreferences] = useState(DEFAULT_ALERT_PREFERENCES);
   const sessionTokenRef = useRef("");
+  const storageQueueRef = useRef(Promise.resolve());
 
   useEffect(() => {
     sessionTokenRef.current = sessionToken;
@@ -46,14 +55,20 @@ export function ApiProvider({ children }) {
   }, [lifeguard]);
 
   const persistSession = useCallback(async (token, profile) => {
-    await AsyncStorage.multiSet([
-      [STORAGE_SESSION_TOKEN_KEY, token || ""],
-      [STORAGE_LIFEGUARD_KEY, JSON.stringify(profile || {})],
-    ]);
+    storageQueueRef.current = storageQueueRef.current.catch(() => {}).then(() =>
+      AsyncStorage.multiSet([
+        [STORAGE_SESSION_TOKEN_KEY, token || ""],
+        [STORAGE_LIFEGUARD_KEY, JSON.stringify(profile || {})],
+      ])
+    );
+    return storageQueueRef.current;
   }, []);
 
   const clearSessionStorage = useCallback(async () => {
-    await AsyncStorage.multiRemove([STORAGE_SESSION_TOKEN_KEY, STORAGE_LIFEGUARD_KEY]);
+    storageQueueRef.current = storageQueueRef.current.catch(() => {}).then(() =>
+      AsyncStorage.multiRemove([STORAGE_SESSION_TOKEN_KEY, STORAGE_LIFEGUARD_KEY])
+    );
+    return storageQueueRef.current;
   }, []);
 
   const saveStreamQuality = useCallback(async (value) => {
@@ -65,16 +80,27 @@ export function ApiProvider({ children }) {
     }
   }, []);
 
+  const updateAlertPreference = useCallback(async (key, value) => {
+    const next = { ...alertPreferences, [key]: Boolean(value) };
+    setAlertPreferences(next);
+    try {
+      await AsyncStorage.setItem(STORAGE_ALERT_PREFERENCES_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the in-memory preference even if storage is temporarily unavailable.
+    }
+  }, [alertPreferences]);
+
   useEffect(() => {
     let mounted = true;
 
     async function bootstrap() {
       try {
-        const [[, storedUrl], [, storedToken], [, storedLifeguard], [, storedStreamQuality]] = await AsyncStorage.multiGet([
+        const [[, storedUrl], [, storedToken], [, storedLifeguard], [, storedStreamQuality], [, storedAlertPreferences]] = await AsyncStorage.multiGet([
           STORAGE_API_URL_KEY,
           STORAGE_SESSION_TOKEN_KEY,
           STORAGE_LIFEGUARD_KEY,
           STORAGE_STREAM_QUALITY_KEY,
+          STORAGE_ALERT_PREFERENCES_KEY,
         ]);
 
         if (!mounted) return;
@@ -106,6 +132,18 @@ export function ApiProvider({ children }) {
         if (storedStreamQuality) {
           setStreamQuality(storedStreamQuality);
         }
+        if (storedAlertPreferences) {
+          try {
+            setAlertPreferences({ ...DEFAULT_ALERT_PREFERENCES, ...JSON.parse(storedAlertPreferences) });
+          } catch {
+            setAlertPreferences(DEFAULT_ALERT_PREFERENCES);
+          }
+        }
+
+        if (mounted) {
+          setReady(true);
+          setAuthReady(true);
+        }
 
         if (storedToken && storedUrl) {
           const url = normalizeBaseUrl(storedUrl);
@@ -117,13 +155,15 @@ export function ApiProvider({ children }) {
               setSessionToken(storedToken);
               logInfo("Restored lifeguard session", { name: me?.name, zones: me?.zones });
             }
-          } catch {
-            if (mounted) {
+          } catch (error) {
+            if (mounted && [401, 403].includes(error?.status)) {
               setSessionToken("");
               setLifeguard(null);
               sessionTokenRef.current = "";
               await clearSessionStorage();
               logInfo("Stored session expired — sign in again");
+            } else {
+              logInfo("Using cached lifeguard profile while server reconnects");
             }
           }
         }
@@ -193,60 +233,74 @@ export function ApiProvider({ children }) {
       sessionTokenRef.current = token;
       setSessionToken(token);
       const authClient = createApi(activeUrl, () => token);
-      let profile;
-      try {
-        const me = await authClient.lifeguardMe();
-        profile = me || {
-          id: result.id,
-          name: result.name,
-          phone: result.phone,
-          zones: result.zones || [],
-          online: result.online,
-          last_seen: result.last_seen,
-        };
-      } catch (err) {
-        // If profile fetch fails, fallback to login response and keep the session.
-        profile = {
-          id: result.id,
-          name: result.name,
-          phone: result.phone,
-          zones: result.zones || [],
-          online: result.online,
-          last_seen: result.last_seen,
-        };
-      }
+      const profile = {
+        ...result,
+        id: result.id,
+        zones: result.zones || [],
+      };
 
-      setLifeguard(profile);
-      await persistSession(token, profile);
+      const normalizedProfile = {
+        ...profile,
+        avatar_url: profile?.avatar_url || profile?.avatar || profile?.avatarUrl || profile?.photo_url || profile?.photo,
+        avatar: profile?.avatar || profile?.avatar_url || profile?.avatarUrl || profile?.photo_url || profile?.photo,
+        avatar_thumb_url: profile?.avatar_thumb_url || profile?.avatar_thumb,
+        avatar_thumb: profile?.avatar_thumb || profile?.avatar_thumb_url,
+      };
+      sessionProfileCache.set(String(normalizedProfile.id), normalizedProfile);
+      setLifeguard(normalizedProfile);
       setConnected(true);
-      logInfo("Lifeguard signed in", { name: profile.name, zones: profile.zones });
-      return profile;
+      persistSession(token, normalizedProfile).catch(() => {});
+      logInfo("Lifeguard signed in", { name: normalizedProfile.name, zones: normalizedProfile.zones });
+
+      authClient.lifeguardMe()
+        .then(async (me) => {
+          if (!me || sessionTokenRef.current !== token) return;
+          const refreshedProfile = {
+            ...me,
+            avatar_url: me.avatar_url || me.avatar || normalizedProfile.avatar_url,
+            avatar: me.avatar || me.avatar_url || normalizedProfile.avatar,
+          };
+          setLifeguard(refreshedProfile);
+          sessionProfileCache.set(String(refreshedProfile.id), refreshedProfile);
+          if (sessionTokenRef.current === token) {
+            persistSession(token, refreshedProfile).catch(() => {});
+          }
+        })
+        .catch(() => {
+          logInfo("Profile refresh deferred; using login profile");
+        });
+
+      return normalizedProfile;
     },
     [baseUrl, persistSession, saveBaseUrl]
   );
 
   const logout = useCallback(async () => {
-    try {
-      if (sessionTokenRef.current) {
-        await api.lifeguardLogout();
-      }
-    } catch {
-      // Local logout still proceeds if backend is unreachable.
-    } finally {
-      sessionTokenRef.current = "";
-      setSessionToken("");
-      setLifeguard(null);
-      await clearSessionStorage();
-      logInfo("Lifeguard signed out");
+    const token = sessionTokenRef.current;
+    sessionTokenRef.current = "";
+    setSessionToken("");
+    setLifeguard(null);
+    setConnected(false);
+    clearSessionStorage().catch(() => {});
+    if (token) {
+      createApi(baseUrl, () => token).lifeguardLogout().catch(() => {});
     }
-  }, [api, clearSessionStorage]);
+    logInfo("Lifeguard signed out");
+  }, [baseUrl, clearSessionStorage]);
 
   const refreshLifeguard = useCallback(async () => {
     if (!sessionTokenRef.current) return null;
     const me = await api.lifeguardMe();
-    setLifeguard(me);
-    await persistSession(sessionTokenRef.current, me);
-    return me;
+    const profile = {
+      ...me,
+      avatar_url: me?.avatar_url || me?.avatar || me?.avatarUrl || me?.photo_url || me?.photo,
+      avatar: me?.avatar || me?.avatar_url || me?.avatarUrl || me?.photo_url || me?.photo,
+      avatar_thumb_url: me?.avatar_thumb_url || me?.avatar_thumb,
+      avatar_thumb: me?.avatar_thumb || me?.avatar_thumb_url,
+    };
+    setLifeguard(profile);
+    await persistSession(sessionTokenRef.current, profile);
+    return profile;
   }, [api, persistSession]);
 
   const clearConnection = useCallback(() => {
@@ -267,6 +321,8 @@ export function ApiProvider({ children }) {
       assignedZones,
       streamQuality,
       saveStreamQuality,
+      alertPreferences,
+      updateAlertPreference,
       isAuthenticated: Boolean(sessionToken && lifeguard),
       saveBaseUrl,
       testConnection,
@@ -289,6 +345,8 @@ export function ApiProvider({ children }) {
       assignedZones,
       streamQuality,
       saveStreamQuality,
+      alertPreferences,
+      updateAlertPreference,
       saveBaseUrl,
       testConnection,
       login,
@@ -308,4 +366,3 @@ export function useApiContext() {
   }
   return context;
 }
-

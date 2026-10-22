@@ -9,6 +9,7 @@ import { colors } from "../theme";
 export default function ZoneStream({ frameUrl, height = 200, fps = 5 }) {
   const [displayUrl, setDisplayUrl] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [stale, setStale] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const frameCountRef = useRef(0);
   const pollingIntervalRef = useRef(null);
@@ -29,6 +30,7 @@ export default function ZoneStream({ frameUrl, height = 200, fps = 5 }) {
   useEffect(() => {
     if (!frameUrl) {
       setFailed(false);
+      setStale(false);
       setIsInitialLoading(false);
       setDisplayUrl(null);
       displayUrlRef.current = null;
@@ -66,8 +68,9 @@ export default function ZoneStream({ frameUrl, height = 200, fps = 5 }) {
             if (!active || displayUrlRef.current === newFrameUrl) return;
             setDisplayUrl(newFrameUrl);
             displayUrlRef.current = newFrameUrl;
+            setStale(false);
           })
-          .catch(() => {});
+          .catch(() => setStale(true));
       }, Math.max(120, 1000 / effectiveFps));
     }, 80);
 
@@ -106,6 +109,7 @@ export default function ZoneStream({ frameUrl, height = 200, fps = 5 }) {
           onError={() => setFailed(true)}
         />
       )}
+      {stale && <Text style={styles.status}>Reconnecting...</Text>}
       {!displayUrl && isInitialLoading && (
         <View style={styles.loaderOverlay}>
           <ActivityIndicator size="small" color={colors.primary} />
@@ -134,6 +138,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "rgba(0,0,0,0.32)",
   },
+  status: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    color: "#fff",
+    backgroundColor: "rgba(127,29,29,0.85)",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    fontSize: 11,
+    fontWeight: "800",
+  },
   overlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: "flex-end",
@@ -155,4 +171,3 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 });
-
