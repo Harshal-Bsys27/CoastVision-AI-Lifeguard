@@ -454,6 +454,8 @@ _init_response_times_csv()
 
 # In-memory tracking of sent alerts with timestamps (for response time calculation)
 ALERT_SENT_TIMES: Dict[str, float] = {}  # alert_id -> timestamp when sent to lifeguards
+SOS_LAST_TIME: Dict[str, float] = {}  # lifeguard_id -> last manual SOS timestamp
+SOS_COOLDOWN_SECONDS = 15
 
 # ===================== CROWD DENSITY MANAGEMENT =====================
 CROWD_THRESHOLDS_FILE = (ALERTS_DIR / "crowd_thresholds.json").resolve()
@@ -1998,7 +2000,18 @@ def response_times_analytics():
                     
                     response_times.append(response_sec)
                     response_status = row.get("response_status", "acknowledged") or "acknowledged"
-                    alert_id_value = str(row.get("alert_id") or "")
+                    alert_id_value = str(row.get("alert_id") or row.get("event_id") or "")
+                    matching_alert = next(
+                        (
+                            alert for alert in list(SOS_ALERT_HISTORY) + list(ALERT_HISTORY)
+                            if str(alert.get("alert_id") or alert.get("event_id") or "") == alert_id_value
+                        ),
+                        None,
+                    )
+                    if alert_id_value.lower().startswith("sos_") or str(
+                        (matching_alert or {}).get("category") or ""
+                    ).lower() == "emergency_sos":
+                        category = "emergency_sos"
                     matching_crowd_alert = next(
                         (
                             alert for alert in CROWD_ALERT_HISTORY
@@ -2016,10 +2029,11 @@ def response_times_analytics():
                         "zone": zone,
                         "lifeguard_id": lg_id,
                         "lifeguard_name": lg_name,
-                        "alert_id": row.get("alert_id", ""),
+                        "alert_id": alert_id_value,
                         "response_time_seconds": response_sec,
                         "response_status": response_status,
                         "category": category,
+                        "is_sos": category == "emergency_sos",
                         "alert_sent_at": row.get("alert_sent_at", ""),
                         "responded_at": row.get("responded_at", "")
                     })
@@ -2290,6 +2304,16 @@ def _get_lifeguard_id_from_token():
     return None, None
 
 
+def _require_lifeguard_access(lg_id: str):
+    """Require a valid session token belonging to the requested lifeguard."""
+    authenticated_id, token = _get_lifeguard_id_from_token()
+    if not token or not authenticated_id:
+        return None, (jsonify({"error": "Unauthorized"}), 401)
+    if str(authenticated_id) != str(lg_id):
+        return None, (jsonify({"error": "Forbidden"}), 403)
+    return authenticated_id, None
+
+
 @app.route("/api/lifeguards/login", methods=["POST"])
 def lifeguard_login():
     """Log in an existing lifeguard by phone and return a session token."""
@@ -2329,6 +2353,7 @@ def lifeguard_login():
 
     return jsonify({
         "id": lg_id,
+        "lifeguard_number": list(LIFEGUARDS).index(lg_id) + 1,
         "name": lg.get("name"),
         "phone": lg.get("phone"),
         "zones": lg.get("zones", []),
@@ -2369,6 +2394,7 @@ def lifeguard_me():
         # Only return common profile fields (include avatar URLs when present)
         return jsonify({
             "id": lg_id,
+            "lifeguard_number": list(LIFEGUARDS).index(lg_id) + 1,
             "name": lg_copy.get("name"),
             "phone": lg_copy.get("phone"),
             "zones": lg_copy.get("zones", []),
@@ -2571,7 +2597,13 @@ def serve_lifeguard_avatar(filename: str):
 @app.route("/api/lifeguards/<lg_id>/alerts", methods=["GET"])
 def get_lifeguard_alerts(lg_id: str):
     """Get alerts for a lifeguard's assigned zones."""
-    limit = int(request.args.get("limit", "50"))
+    try:
+        limit = max(1, min(200, int(request.args.get("limit", "50"))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "limit must be an integer between 1 and 200"}), 400
+    _, access_error = _require_lifeguard_access(lg_id)
+    if access_error:
+        return access_error
     
     with _lifeguard_lock:
         if lg_id not in LIFEGUARDS:
@@ -2607,6 +2639,9 @@ def get_lifeguard_alerts(lg_id: str):
 @app.route("/api/lifeguards/<lg_id>/respond", methods=["POST"])
 def lifeguard_respond(lg_id: str):
     """Mark that lifeguard is responding to an alert."""
+    _, access_error = _require_lifeguard_access(lg_id)
+    if access_error:
+        return access_error
     data = request.get_json() or {}
     alert_id = data.get("alert_id")
     zone = data.get("zone")
@@ -2628,18 +2663,20 @@ def lifeguard_respond(lg_id: str):
 
         # Accept the persisted CSV event id as a fallback for older mobile clients.
         if alert_id and alert_id not in ALERT_SENT_TIMES:
-            for alert in list(ALERT_HISTORY) + list(CROWD_ALERT_HISTORY):
+            for alert in list(SOS_ALERT_HISTORY) + list(ALERT_HISTORY) + list(CROWD_ALERT_HISTORY):
                 if str(alert.get("event_id")) == str(alert_id):
                     alert_id = alert.get("alert_id") or alert_id
                     break
         
         matched_alert = None
+        requested_alert_id = str(alert_id or "").strip()
+        requested_alert_is_sos = requested_alert_id.lower().startswith("sos_")
         if alert_id:
-            for alert in list(ALERT_HISTORY) + list(CROWD_ALERT_HISTORY):
+            for alert in list(SOS_ALERT_HISTORY) + list(ALERT_HISTORY) + list(CROWD_ALERT_HISTORY):
                 if str(alert.get("alert_id")) == str(alert_id) or str(alert.get("event_id")) == str(alert_id):
                     matched_alert = alert
                     break
-        if matched_alert is None and zone is not None:
+        if matched_alert is None and zone is not None and not requested_alert_is_sos:
             for alert in list(CROWD_ALERT_HISTORY) + list(ALERT_HISTORY):
                 if str(alert.get("zone")) == str(zone):
                     matched_alert = alert
@@ -2648,6 +2685,34 @@ def lifeguard_respond(lg_id: str):
                 alert_id = str(matched_alert.get("alert_id"))
         if matched_alert is not None:
             alert_category = str(matched_alert.get("category") or matched_alert.get("label") or "unknown").lower().replace(" ", "_")
+        if requested_alert_is_sos or str(alert_id or "").lower().startswith("sos_"):
+            alert_category = "emergency_sos"
+
+        response_rank = {"acknowledged": 1, "en_route": 2, "resolved": 3}
+        previous_status = ""
+        try:
+            if RESPONSE_TIMES_CSV_PATH.exists():
+                with open(RESPONSE_TIMES_CSV_PATH, "r", newline="") as response_file:
+                    for previous in csv.DictReader(response_file):
+                        if (
+                            str(previous.get("lifeguard_id") or "") == str(lg_id)
+                            and str(previous.get("alert_id") or "") == str(alert_id)
+                        ):
+                            candidate = str(previous.get("response_status") or "").strip().lower()
+                            if response_rank.get(candidate, 0) > response_rank.get(previous_status, 0):
+                                previous_status = candidate
+        except OSError as exc:
+            print(f"[response] Could not read previous response state: {exc}")
+
+        previous_rank = response_rank.get(previous_status, 0)
+        if response_rank[response_status] <= previous_rank:
+            return jsonify({
+                "error": f"This alert is already {previous_status.replace('_', ' ')}."
+            }), 409
+        if response_status == "resolved" and previous_status not in {"acknowledged", "en_route"}:
+            return jsonify({
+                "error": "Acknowledge or go en route before resolving this alert."
+            }), 409
         
         # Calculate response time if we have the alert sent time. If the alert is
         # a crowd alert or older data missing its exact ID, fall back to the alert's
@@ -2698,6 +2763,8 @@ def lifeguard_respond(lg_id: str):
             "status": response_status,
             "response_status": response_status,
             "category": alert_category,
+            "label": "Emergency SOS" if alert_category == "emergency_sos" else alert_category,
+            "is_sos": alert_category == "emergency_sos",
             "responded_at": responded_at.isoformat(),
             "response_time_seconds": response_time_seconds
         }
@@ -2735,6 +2802,9 @@ def lifeguard_respond(lg_id: str):
 @app.route("/api/lifeguards/<lg_id>/heartbeat", methods=["POST"])
 def lifeguard_heartbeat(lg_id: str):
     """Update lifeguard online status."""
+    _, access_error = _require_lifeguard_access(lg_id)
+    if access_error:
+        return access_error
     with _lifeguard_lock:
         if lg_id not in LIFEGUARDS:
             return jsonify({"error": "Lifeguard not found"}), 404
@@ -2747,6 +2817,9 @@ def lifeguard_heartbeat(lg_id: str):
 @app.route("/api/lifeguards/<lg_id>/sos", methods=["POST"])
 def lifeguard_sos(lg_id: str):
     """Create and broadcast a manual emergency SOS alert."""
+    _, access_error = _require_lifeguard_access(lg_id)
+    if access_error:
+        return access_error
     data = request.get_json() or {}
     zone = data.get("zone")
     if zone is None or str(zone).strip() == "":
@@ -2756,14 +2829,22 @@ def lifeguard_sos(lg_id: str):
         lifeguard = LIFEGUARDS.get(lg_id)
         if not lifeguard:
             return jsonify({"error": "Lifeguard not found"}), 404
+        remaining = SOS_COOLDOWN_SECONDS - (time.time() - SOS_LAST_TIME.get(lg_id, 0))
+        if remaining > 0:
+            retry_after = int(remaining + 0.999)
+            return jsonify({
+                "error": f"Please wait {retry_after} seconds before sending another emergency SOS.",
+                "retry_after": retry_after,
+            }), 429
+        lifeguard_number = list(LIFEGUARDS).index(lg_id) + 1
         assigned_zones = lifeguard.get("zones", [])
         if assigned_zones and not _zone_matches_assignment(zone, assigned_zones):
             return jsonify({"error": "Lifeguard is not assigned to this zone"}), 403
+        SOS_LAST_TIME[lg_id] = time.time()
 
     now = datetime.now(timezone.utc)
     alert = {
         "event_id": f"sos_{int(now.timestamp() * 1000)}_{uuid.uuid4().hex[:8]}",
-        "alert_id": f"sos_{int(now.timestamp() * 1000)}_{uuid.uuid4().hex[:8]}",
         "ts_utc": now.isoformat(),
         "timestamp": now.timestamp(),
         "zone": zone,
@@ -2774,9 +2855,11 @@ def lifeguard_sos(lg_id: str):
         "msg": f"Manual emergency SOS activated by {lifeguard.get('name', lg_id)}",
         "created_by": lg_id,
         "created_by_name": lifeguard.get("name", lg_id),
+        "created_by_number": lifeguard_number,
         "response_status": "pending",
         "broadcast_all": True,
     }
+    alert["alert_id"] = alert["event_id"]
 
     ALERT_HISTORY.appendleft(alert)
     SOS_ALERT_HISTORY.appendleft(alert)
@@ -2787,6 +2870,9 @@ def lifeguard_sos(lg_id: str):
 @app.route("/api/lifeguards/<lg_id>/stream", methods=["GET"])
 def lifeguard_alert_stream(lg_id: str):
     """Server-Sent Events stream for real-time alerts to lifeguard."""
+    _, access_error = _require_lifeguard_access(lg_id)
+    if access_error:
+        return access_error
     with _lifeguard_lock:
         if lg_id not in LIFEGUARDS:
             return jsonify({"error": "Lifeguard not found"}), 404

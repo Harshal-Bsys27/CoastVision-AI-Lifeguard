@@ -51,7 +51,7 @@ for ($attempt = 1; $attempt -le $MaxRetries; $attempt++) {
   Stop-PortProcesses -Ports $portsToClear
 
   Write-Host "[tunnel] Starting Expo tunnel on port $Port (attempt $attempt/$MaxRetries)"
-  & npx expo start --go --tunnel --clear --port $Port
+  & npx expo start --tunnel --clear --port $Port
   $exitCode = $LASTEXITCODE
 
   # If Expo exits cleanly, keep that result.
