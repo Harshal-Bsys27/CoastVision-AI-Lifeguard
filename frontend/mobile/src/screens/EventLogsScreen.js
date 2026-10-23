@@ -18,6 +18,7 @@ import {
   groupRawDetections,
   mergeActivityEvents,
   responsesToEvents,
+  sosAlertsToEvents,
 } from "../utils/activityEvents";
 import { colors, spacing } from "../theme";
 import { filterAlerts, filterByZoneField } from "../utils/zoneFilter";
@@ -34,8 +35,20 @@ function normalizeCrowdZonesFromStatus(crowdStatus) {
   }));
 }
 
+const RESPONSE_STATUS_RANK = {
+  acknowledged: 1,
+  en_route: 2,
+  resolved: 3,
+};
+
+function getLatestResponseStatus(currentStatus, nextStatus) {
+  const currentRank = RESPONSE_STATUS_RANK[String(currentStatus || "").toLowerCase()] || 0;
+  const nextRank = RESPONSE_STATUS_RANK[String(nextStatus || "").toLowerCase()] || 0;
+  return nextRank >= currentRank ? nextStatus : currentStatus;
+}
+
 export default function EventLogsScreen() {
-  const { baseUrl, api, connected, lifeguard, assignedZones, clearConnection, setConnected } = useApiContext();
+  const { baseUrl, api, connected, lifeguard, assignedZones, clearConnection, setConnected, alertPreferences } = useApiContext();
   const [activeFilter, setActiveFilter] = useState("all");
   const [showDeveloperLogs, setShowDeveloperLogs] = useState(false);
   const [statusChangeEvents, setStatusChangeEvents] = useState([]);
@@ -55,7 +68,12 @@ export default function EventLogsScreen() {
     POLL_ALERTS_MS,
     Boolean(baseUrl),
     { items: [] },
-    "alerts"
+    "alerts",
+    {
+      cacheKey: baseUrl && lifeguard?.id ? `alerts:${baseUrl}:${lifeguard.id}` : "",
+      cacheTtlMs: 30000,
+      allowStaleCache: true,
+    }
   );
 
   const crowdAlertsPoll = usePollApi(
@@ -63,7 +81,12 @@ export default function EventLogsScreen() {
     POLL_ALERTS_MS,
     Boolean(baseUrl),
     { alerts: [] },
-    "crowd-alerts"
+    "crowd-alerts",
+    {
+      cacheKey: baseUrl && lifeguard?.id ? `crowd-alerts:${baseUrl}:${lifeguard.id}` : "",
+      cacheTtlMs: 30000,
+      allowStaleCache: true,
+    }
   );
 
   const responsesPoll = usePollApi(
@@ -71,21 +94,35 @@ export default function EventLogsScreen() {
     POLL_ALERTS_MS,
     Boolean(baseUrl),
     { recent: [] },
-    "response-times"
+    "response-times",
+    {
+      cacheKey: baseUrl && lifeguard?.id ? `response-times:${baseUrl}:${lifeguard.id}` : "",
+      cacheTtlMs: 30000,
+      allowStaleCache: true,
+    }
   );
 
   const submitResponse = useCallback(
     async (event, status) => {
       if (!lifeguard?.id || respondingId) return;
       const eventKey = String(event.alertId || event.id);
+      const eventKeys = [event.alertId, event.id].filter(Boolean).map(String);
+      const previousStatus = eventKeys.reduce(
+        (status, key) => getLatestResponseStatus(status, localResponseStatuses.get(key)),
+        ""
+      );
       setRespondingId(eventKey);
+      setLocalResponseStatuses((prev) => {
+        const next = new Map(prev);
+        eventKeys.forEach((key) => next.set(key, status));
+        return next;
+      });
       try {
         if (!event.alertId) {
           throw new Error("This alert has no response ID. Refresh the alert list and try again.");
         }
         const result = await api.lifeguardRespond(lifeguard.id, event.alertId, event.zone, status);
         setRespondedIds((prev) => new Set(prev).add(eventKey));
-        setLocalResponseStatuses((prev) => new Map(prev).set(eventKey, status));
         const seconds = result?.response_time_seconds;
         const label = status === "en_route" ? "En route" : status === "resolved" ? "Resolved" : "Acknowledged";
         const message = seconds != null
@@ -95,6 +132,14 @@ export default function EventLogsScreen() {
         logInfo("Lifeguard responded", { zone: event.zone, alertId: event.alertId, status, seconds });
         responsesPoll.refresh();
       } catch (err) {
+        setLocalResponseStatuses((prev) => {
+          const next = new Map(prev);
+          eventKeys.forEach((key) => {
+            if (previousStatus) next.set(key, previousStatus);
+            else next.delete(key);
+          });
+          return next;
+        });
         setSnackbar({
           visible: true,
           message: err?.message || "Could not record response",
@@ -103,7 +148,7 @@ export default function EventLogsScreen() {
         setRespondingId(null);
       }
     },
-    [api, lifeguard?.id, respondingId, responsesPoll]
+    [api, lifeguard?.id, localResponseStatuses, respondingId, responsesPoll]
   );
 
   const handleRespond = useCallback(
@@ -119,14 +164,19 @@ export default function EventLogsScreen() {
     POLL_ALERTS_MS,
     Boolean(baseUrl),
     null,
-    "crowd-status"
+    "crowd-status",
+    {
+      cacheKey: baseUrl && lifeguard?.id ? `crowd-status:${baseUrl}:${lifeguard.id}` : "",
+      cacheTtlMs: 15000,
+      allowStaleCache: true,
+    }
   );
 
   const alerts = useMemo(
     () => filterAlerts(alertsPoll.data?.items || [], assignedZones),
     [alertsPoll.data, assignedZones]
   );
-  useAlertNotifications(alerts, Boolean(baseUrl) && connected);
+  useAlertNotifications(alerts, Boolean(baseUrl) && connected, alertPreferences.vibration);
 
   useEffect(() => {
     if (alertsPoll.error) {
@@ -165,6 +215,7 @@ export default function EventLogsScreen() {
     );
     const merged = mergeActivityEvents(
       crowdAlertsToEvents(crowdAlerts),
+      sosAlertsToEvents(alerts),
       drowningAlertsToEvents(alerts),
       responsesToEvents(responsesPoll.data?.recent || []),
       statusChangeEvents
@@ -198,11 +249,15 @@ export default function EventLogsScreen() {
     const rows = responsesPoll.data?.recent || [];
     const statuses = new Map();
     activityEvents.forEach((event) => {
-      const eventKeys = [event.alertId, event.id].filter(Boolean).map(String);
-      let matchedStatus = "";
-      let matchedAt = 0;
+    const eventKeys = [event.alertId, event.id].filter(Boolean).map(String);
+    let matchedStatus = "";
+
+    eventKeys.forEach((key) => {
+      matchedStatus = getLatestResponseStatus(matchedStatus, localResponseStatuses.get(key));
+      });
 
       rows.forEach((row) => {
+        if (lifeguard?.id && String(row.lifeguard_id || "") !== String(lifeguard.id)) return;
         const rowKeys = [row.alert_id, row.event_id].filter(Boolean).map(String);
         const sameAlert = rowKeys.some((key) => eventKeys.includes(key));
         const responseTime = row.responded_at ? new Date(row.responded_at).getTime() : 0;
@@ -216,11 +271,10 @@ export default function EventLogsScreen() {
           Math.abs(eventTime - responseTime) < 120000;
 
         if (sameAlert || sameZoneFallback) {
-          const rowTime = row.responded_at ? new Date(row.responded_at).getTime() : 0;
-          if (rowTime >= matchedAt) {
-            matchedStatus = String(row.response_status || row.status || "acknowledged");
-            matchedAt = rowTime;
-          }
+          matchedStatus = getLatestResponseStatus(
+            matchedStatus,
+            String(row.response_status || row.status || "acknowledged")
+          );
         }
       });
 
@@ -230,7 +284,7 @@ export default function EventLogsScreen() {
       }
     });
     return statuses;
-  }, [activityEvents, responsesPoll.data]);
+  }, [activityEvents, lifeguard?.id, localResponseStatuses, responsesPoll.data]);
 
   const filteredEvents = useMemo(
     () => filterActivityEvents(activityEvents, activeFilter),
@@ -238,8 +292,7 @@ export default function EventLogsScreen() {
   );
 
   const loading =
-    (alertsPoll.loading && !alerts.length) ||
-    (crowdAlertsPoll.loading && !(crowdAlertsPoll.data?.alerts || []).length);
+    alertsPoll.loading && !alerts.length && !crowdAlertsPoll.data?.alerts?.length;
 
   if (!baseUrl) {
     return (
@@ -485,4 +538,3 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 });
-

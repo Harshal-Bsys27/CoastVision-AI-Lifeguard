@@ -1,8 +1,8 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Image, RefreshControl, StyleSheet, View, useWindowDimensions, Alert } from "react-native";
 import { ActivityIndicator, Text, Button } from "react-native-paper";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import ConnectionBanner from "../components/ConnectionBanner";
 import ZoneCard from "../components/ZoneCard";
 import { useApiContext } from "../context/ApiContext";
@@ -26,7 +26,16 @@ function createFallbackAvatarUri(name = "LF") {
 }
 
 function resolveAvatarUri(profile, baseUrl) {
-  const candidate = profile?.avatar_thumb_url || profile?.avatar_url || profile?.avatar_thumb || profile?.avatar;
+  const candidate =
+    profile?.avatar_thumb_url ||
+    profile?.avatar_thumb ||
+    profile?.avatar_url ||
+    profile?.avatar ||
+    profile?.avatarUrl ||
+    profile?.photo_url ||
+    profile?.photo ||
+    profile?.avatar_thumb_url ||
+    profile?.avatar_thumb;
   if (!candidate || typeof candidate !== "string") {
     return null;
   }
@@ -59,32 +68,49 @@ function resolveAvatarUri(profile, baseUrl) {
   return normalizedBase ? `${normalizedBase}/${candidate.replace(/^\/+/, "")}` : candidate;
 }
 
+function addAvatarCacheKey(uri, lifeguardId) {
+  if (!uri || !lifeguardId || !/^https?:\/\//i.test(uri)) return uri;
+  const separator = uri.includes("?") ? "&" : "?";
+  return `${uri}${separator}cv_lifeguard=${encodeURIComponent(String(lifeguardId))}`;
+}
+
+const SOS_COOLDOWN_SECONDS = 15;
+
 export default function DashboardScreen() {
   const navigation = useNavigation();
-  const isFocused = useIsFocused();
   const { width } = useWindowDimensions();
-  const { baseUrl, api, connected, assignedZones, lifeguard, clearConnection, setConnected, streamQuality, refreshLifeguard } = useApiContext();
+  const { baseUrl, api, connected, assignedZones, lifeguard, clearConnection, setConnected, streamQuality } = useApiContext();
   const [detectionMap, setDetectionMap] = useState({});
   const [refreshing, setRefreshing] = useState(false);
   const [sosActive, setSosActive] = useState(false);
+  const [sosCooldown, setSosCooldown] = useState(0);
   const [multiZoneView, setMultiZoneView] = useState(true);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const fallbackAvatarUri = useMemo(() => createFallbackAvatarUri(lifeguard?.name || lifeguard?.id || "LF"), [lifeguard?.name, lifeguard?.id]);
   const isLargeViewport = width >= 920;
   const avatarUri = useMemo(
-    () => resolveAvatarUri(lifeguard, baseUrl),
+    () => addAvatarCacheKey(resolveAvatarUri(lifeguard, baseUrl), lifeguard?.id),
     [baseUrl, lifeguard?.avatar_url, lifeguard?.avatar, lifeguard?.avatar_thumb_url, lifeguard?.avatar_thumb, lifeguard?.name, lifeguard?.id]
   );
   const isRemoteAvatarUri = typeof avatarUri === "string" && /^(https?:\/\/)/i.test(avatarUri);
   const showAvatarImage = Boolean(avatarUri) && isRemoteAvatarUri && !avatarLoadError;
   const displayAvatarUri = avatarLoadError ? fallbackAvatarUri : avatarUri;
 
+  useEffect(() => {
+    if (sosCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setSosCooldown((remaining) => Math.max(0, remaining - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sosCooldown]);
+
   const zonesPoll = usePollApi(
     () => api.zones(),
     POLL_ZONES_MS,
     Boolean(baseUrl),
     { items: [] },
-    "zones"
+    "zones",
+    { cacheKey: baseUrl && lifeguard?.id ? `zones:${baseUrl}:${lifeguard.id}` : "", cacheTtlMs: 60000 }
   );
 
   const responseAnalyticsPoll = usePollApi(
@@ -96,11 +122,20 @@ export default function DashboardScreen() {
   );
 
   const allZones = zonesPoll.data?.items || [];
-  const zones = useMemo(() => filterZones(allZones, assignedZones), [allZones, assignedZones]);
+  const zones = useMemo(() => {
+    const availableZones = filterZones(allZones, assignedZones);
+    if (availableZones.length || !assignedZones.length) return availableZones;
+    return assignedZones.map((zoneId) => ({
+      id: zoneId,
+      name: `Zone ${zoneId}`,
+      active: true,
+      optimistic: true,
+    }));
+  }, [allZones, assignedZones]);
   const placeholderZones = useMemo(() => {
     if (zones.length || !baseUrl || !zonesPoll.loading) return [];
     if (Array.isArray(assignedZones) && assignedZones.length > 0) {
-      return assignedZones.slice(0, Math.min(2, assignedZones.length)).map((zoneId, index) => ({
+      return assignedZones.map((zoneId, index) => ({
         id: `placeholder-${zoneId || index}`,
         name: `Zone ${zoneId}`,
         placeholder: true,
@@ -156,19 +191,25 @@ export default function DashboardScreen() {
   }, [avatarUri]);
 
   React.useEffect(() => {
+    let active = true;
+    const preload = async () => {
+      const urls = [avatarUri].filter(Boolean);
+      await Promise.allSettled(urls.map((url) => Image.prefetch(url)));
+      if (active) setAvatarLoadError(false);
+    };
+    preload();
+    return () => {
+      active = false;
+    };
+  }, [avatarUri]);
+
+  React.useEffect(() => {
     if (zonesPoll.error) {
       clearConnection();
     } else if (zonesPoll.data) {
       setConnected(true);
     }
   }, [zonesPoll.data, zonesPoll.error, clearConnection, setConnected]);
-
-  React.useEffect(() => {
-    if (!isFocused || !baseUrl || !lifeguard?.id) return;
-    refreshLifeguard()
-      .then(() => setAvatarLoadError(false))
-      .catch(() => {});
-  }, [isFocused, baseUrl, lifeguard?.id, refreshLifeguard]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -181,6 +222,7 @@ export default function DashboardScreen() {
   }, [zonesPoll, loadDetections]);
 
   const triggerEmergencySOS = useCallback(() => {
+    if (sosCooldown > 0) return;
     const zoneId = zones[0]?.id ?? assignedZones?.[0];
     if (zoneId == null || String(zoneId).startsWith("placeholder-")) {
       Alert.alert("SOS unavailable", "No active zone is available for this emergency alert.");
@@ -202,13 +244,18 @@ export default function DashboardScreen() {
             setSosActive(true);
             try {
               await api.lifeguardSos(lifeguard.id, zoneId);
+              setSosCooldown(SOS_COOLDOWN_SECONDS);
               Alert.alert(
                 "✅ SOS Activated",
-                `Emergency alert sent to all lifeguards at ${zones[0]?.name || `Zone ${zoneId}`}.`,
-                [{ text: "OK", onPress: () => setTimeout(() => setSosActive(false), 5000) }]
+                `Emergency alert sent to all lifeguards at ${zones[0]?.name || `Zone ${zoneId}`}. You can send another SOS in ${SOS_COOLDOWN_SECONDS} seconds.`,
+                [{ text: "OK", onPress: () => setSosActive(false) }]
               );
             } catch (error) {
               setSosActive(false);
+              const retryAfter = Number(error?.responseBody?.retry_after);
+              if (Number.isFinite(retryAfter) && retryAfter > 0) {
+                setSosCooldown(Math.ceil(retryAfter));
+              }
               Alert.alert("SOS failed", error?.message || "The emergency alert could not be sent.");
             }
           },
@@ -216,7 +263,7 @@ export default function DashboardScreen() {
         },
       ]
     );
-  }, [api, assignedZones, lifeguard?.id, zones]);
+  }, [api, assignedZones, lifeguard?.id, sosCooldown, zones]);
 
   const content = useMemo(() => {
     if (!baseUrl) {
@@ -277,13 +324,18 @@ export default function DashboardScreen() {
               <Button
                 icon="alert-circle"
                 mode="contained"
-                buttonColor={sosActive ? "#dc2626" : "#ef4444"}
+                buttonColor={sosActive || sosCooldown > 0 ? "#7f1d1d" : "#ef4444"}
                 textColor="#fff"
+                disabled={sosCooldown > 0}
                 onPress={triggerEmergencySOS}
                 style={styles.sosButton}
                 labelStyle={styles.sosButtonLabel}
               >
-                {sosActive ? "🚨 SOS ACTIVE" : "🚨 EMERGENCY SOS"}
+                {sosCooldown > 0
+                  ? `🚨 SOS COOLDOWN (${sosCooldown}s)`
+                  : sosActive
+                    ? "🚨 SOS ACTIVE"
+                    : "🚨 EMERGENCY SOS"}
               </Button>
               {zones.length > 1 && canMultiColumn ? (
                 <Button
@@ -334,6 +386,7 @@ export default function DashboardScreen() {
                 key={displayAvatarUri}
                 source={{ uri: displayAvatarUri }}
                 style={styles.avatar}
+                onLoad={() => setAvatarLoadError(false)}
                 onError={() => {
                   setAvatarLoadError(true);
                 }}
@@ -601,4 +654,3 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
 });
-

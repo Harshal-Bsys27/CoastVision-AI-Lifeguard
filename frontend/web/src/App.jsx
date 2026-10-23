@@ -460,7 +460,55 @@ const getMaleVoice = () => {
 
 let responseAnnouncementActiveUntil = 0;
 
-const useEmergencyVoiceAlert = (alerts, soundEnabled, openZone, paused) => {
+const isEmergencySos = (item) => {
+  const nested = item?.response && typeof item.response === "object" ? item.response : null;
+  const category = String(item?.category || "").toLowerCase();
+  const alertCategory = String(item?.alert_category || item?.alertCategory || "").toLowerCase();
+  const label = String(item?.label || "").toLowerCase();
+  const responseId = String(
+    item?.alert_id ||
+    item?.event_id ||
+    item?.alertId ||
+    item?.eventId ||
+    item?.id ||
+    nested?.alert_id ||
+    nested?.event_id ||
+    ""
+  ).toLowerCase();
+  return Boolean(item?.is_sos) ||
+    Boolean(nested?.is_sos) ||
+    category.includes("sos") ||
+    alertCategory.includes("sos") ||
+    label.includes("sos") ||
+    responseId.startsWith("sos_") ||
+    responseId.includes("_sos_") ||
+    responseId.includes("emergency_sos");
+};
+
+const normalizeResponseForAnnouncement = (response) => {
+  if (!response) return response;
+  const nested = response.response && typeof response.response === "object" ? response.response : null;
+  const normalized = nested ? { ...response, ...nested } : response;
+  if (isEmergencySos(normalized)) {
+    return { ...normalized, category: "emergency_sos", label: "Emergency SOS", is_sos: true };
+  }
+  return normalized;
+};
+
+const normalizeResponseWithAlert = (response, alerts = []) => {
+  const normalized = normalizeResponseForAnnouncement(response);
+  if (isEmergencySos(normalized)) return normalized;
+  const responseId = String(normalized?.alert_id || normalized?.event_id || "").toLowerCase();
+  const matchingAlert = (alerts || []).find((alert) => {
+    const alertId = String(alert?.alert_id || alert?.event_id || "").toLowerCase();
+    return alertId && responseId && alertId === responseId;
+  });
+  return matchingAlert && isEmergencySos(matchingAlert)
+    ? { ...normalized, ...response, ...matchingAlert, category: "emergency_sos", label: "Emergency SOS", is_sos: true }
+    : normalized;
+};
+
+const useEmergencyVoiceAlert = (alerts, soundEnabled, openZone, paused, incidentVoiceEnabled, sosVoiceEnabled) => {
   const seenAlertsRef = useRef(new Set()); // Track alerts we've already announced
   const lastPlayRef = useRef(0);
   const speakingRef = useRef(false);
@@ -468,13 +516,15 @@ const useEmergencyVoiceAlert = (alerts, soundEnabled, openZone, paused) => {
   const windowStartRef = useRef(Date.now());
   
   useEffect(() => {
-    if (!soundEnabled || paused) return;
+    if (!soundEnabled || paused || (!incidentVoiceEnabled && !sosVoiceEnabled)) return;
     
     // Find emergency alerts
     const emergencyAlerts = (alerts || []).filter((a) => {
       const l = String(a.label || "").toLowerCase();
       const category = String(a.category || "").toLowerCase();
-      return l.includes("drown") || l.includes("emerg") || l.includes("crowd") || category.includes("crowd");
+      const isSos = isEmergencySos(a);
+      const isIncident = l.includes("drown") || l.includes("emerg") || l.includes("crowd") || category.includes("crowd");
+      return isSos ? sosVoiceEnabled : incidentVoiceEnabled && isIncident;
     });
     
     if (emergencyAlerts.length === 0) return;
@@ -542,8 +592,8 @@ const useEmergencyVoiceAlert = (alerts, soundEnabled, openZone, paused) => {
       const category = String(latestAlert.category || "").toLowerCase();
       let message = category.includes("crowd") || label.includes("crowd")
         ? (zone ? `High crowd alert in Zone ${zone}. Please respond.` : "High crowd alert detected. Please respond.")
-        : category.includes("sos") || label.includes("sos")
-          ? (zone ? `Emergency SOS in Zone ${zone}. Please respond immediately.` : "Emergency SOS activated. Please respond immediately.")
+        : isEmergencySos(latestAlert)
+          ? `Emergency SOS activated by ${Number.isInteger(Number(latestAlert.created_by_number || latestAlert.lifeguard_number)) ? `Lifeguard ${Number(latestAlert.created_by_number || latestAlert.lifeguard_number)}` : "a lifeguard"}. All available lifeguards, respond immediately.`
           : label.includes("drown")
         ? (zone ? `Alert! Drowning detected in Zone ${zone}. Please check immediately.` : "Alert! Drowning detected. Please check immediately.")
         : (zone ? `Emergency alert in Zone ${zone}. Please respond.` : "Emergency alert detected. Please respond.");
@@ -563,28 +613,29 @@ const useEmergencyVoiceAlert = (alerts, soundEnabled, openZone, paused) => {
       
       window.speechSynthesis.speak(utterance);
     }
-  }, [alerts, soundEnabled, openZone, paused]);
+  }, [alerts, soundEnabled, openZone, paused, incidentVoiceEnabled, sosVoiceEnabled]);
 };
 
 const announceLifeguardResponse = (response, lifeguardLabel) => {
   if (typeof window === "undefined" || !("speechSynthesis" in window) || !response) return;
 
+  response = normalizeResponseForAnnouncement(response);
   const name = lifeguardLabel || "Lifeguard";
   const zone = response.zone != null ? `Zone ${response.zone}` : "the incident zone";
   const status = String(response.status || response.response_status || "acknowledged").toLowerCase();
   const category = String(response.category || "").toLowerCase();
-  const prefix = category.includes("crowd")
-    ? "High crowd alert."
-    : category.includes("sos")
-      ? "Emergency SOS."
-      : "Incident alert.";
-  const action = status === "en_route"
-    ? "is en route"
+  const isSos = isEmergencySos(response);
+  const subject = isSos
+    ? "the emergency SOS"
+    : category.includes("crowd")
+      ? `the high crowd alert in ${zone}`
+      : `the incident in ${zone}`;
+  const responseMessage = status === "en_route"
+    ? `${isSos ? "Emergency SOS" : "Incident alert"} update. ${name} is en route${isSos ? " to assist" : ` to ${zone}`}.`
     : status === "resolved"
-      ? "resolved the incident"
-      : "acknowledged the alert";
-
-  const utterance = new SpeechSynthesisUtterance(`${prefix} ${name} ${action} in ${zone}.`);
+      ? `${isSos ? "Emergency SOS" : "Incident alert"} update. ${name} has resolved ${subject}.`
+      : `${isSos ? "Emergency SOS" : "Incident alert"} update. ${name} has acknowledged ${subject}.`;
+  const utterance = new SpeechSynthesisUtterance(responseMessage);
   utterance.rate = 0.85;
   utterance.volume = 1;
   utterance.pitch = 1.08;
@@ -2116,8 +2167,20 @@ function ResponseTimeAnalytics({ api }) {
     const label = String(r.label || r.alert_label || "").toLowerCase();
     return category.includes("crowd") || alertId.startsWith("crowd_") || label.includes("crowd");
   });
-  const recentOtherResponses = (recent || []).filter((r) => !recentCrowdResponses.includes(r));
-  const visibleResponses = responseView === "crowd" ? recentCrowdResponses : recentOtherResponses;
+  const recentSosResponses = (recent || []).filter((r) => {
+    const category = String(r.category || "").toLowerCase();
+    const alertId = String(r.alert_id || "").toLowerCase();
+    const label = String(r.label || r.alert_label || "").toLowerCase();
+    return category.includes("sos") || alertId.startsWith("sos_") || label.includes("sos");
+  });
+  const recentOtherResponses = (recent || []).filter(
+    (r) => !recentCrowdResponses.includes(r) && !recentSosResponses.includes(r)
+  );
+  const visibleResponses = responseView === "crowd"
+    ? recentCrowdResponses
+    : responseView === "sos"
+      ? recentSosResponses
+      : recentOtherResponses;
   const statusCounts = rtData.by_status || {};
   const statusLabel = (status) => String(status || "acknowledged").replace(/_/g, " ");
   const statusColor = (status) => {
@@ -2233,6 +2296,14 @@ function ResponseTimeAnalytics({ api }) {
           >
             Incident Responses ({recentOtherResponses.length})
           </Button>
+          <Button
+            variant={responseView === "sos" ? "contained" : "outlined"}
+            onClick={() => setResponseView("sos")}
+            startIcon={<NotificationsActiveIcon />}
+            sx={{ textTransform: "none", fontWeight: 800, borderRadius: 2, color: responseView === "sos" ? "#071520" : "#f87171", bgcolor: responseView === "sos" ? "#f87171" : "transparent", borderColor: "rgba(248,113,113,0.5)", "&:hover": { bgcolor: responseView === "sos" ? "#fb7185" : "rgba(248,113,113,0.12)", borderColor: "#f87171" } }}
+          >
+            SOS Responses ({recentSosResponses.length})
+          </Button>
         </Box>
       </Box>
 
@@ -2316,10 +2387,37 @@ function ResponseTimeAnalytics({ api }) {
         </Box>
       )}
 
+      {responseView === "sos" && recentSosResponses.length > 0 && (
+        <Box sx={{ gridColumn: "1 / -1", p: 4, borderRadius: 4, bgcolor: "rgba(248,113,113,0.06)", border: "1px solid rgba(248,113,113,0.2)", boxShadow: "0 4px 20px rgba(0,0,0,0.25)" }}>
+          <Typography sx={{ fontWeight: 800, fontSize: 22, color: "#fff", mb: 3 }}>Emergency SOS Responses</Typography>
+          <Box sx={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                  {['Lifeguard', 'Zone', 'Category', 'Status', 'Response Time', 'Time'].map((heading) => <th key={heading} style={{ padding: "12px 16px", textAlign: "left", color: "rgba(255,255,255,0.6)", fontWeight: 700 }}>{heading}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {recentSosResponses.map((r, i) => (
+                  <tr key={`${r.alert_id || "sos"}-${r.responded_at || i}`} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
+                    <td style={{ padding: "12px 16px", color: "#fff", fontWeight: 600 }}>{r.lifeguard_name || "Lifeguard"}</td>
+                    <td style={{ padding: "12px 16px", color: "rgba(255,255,255,0.8)" }}>Zone {r.zone ?? "—"}</td>
+                    <td style={{ padding: "12px 16px", color: "#fca5a5", textTransform: "capitalize" }}>Emergency SOS</td>
+                    <td style={{ padding: "12px 16px" }}><Chip label={statusLabel(r.response_status)} size="small" sx={{ bgcolor: `${statusColor(r.response_status)}20`, color: statusColor(r.response_status), fontWeight: 700, height: 24, textTransform: "capitalize" }} /></td>
+                    <td style={{ padding: "12px 16px" }}><Chip label={`${r.response_time_seconds}s`} size="small" sx={{ bgcolor: r.response_time_seconds < 30 ? "rgba(52,211,153,0.2)" : r.response_time_seconds < 60 ? "rgba(245,158,11,0.2)" : "rgba(244,114,182,0.2)", color: r.response_time_seconds < 30 ? "#34d399" : r.response_time_seconds < 60 ? "#f59e0b" : "#f472b6", fontWeight: 700, height: 24 }} /></td>
+                    <td style={{ padding: "12px 16px", color: "rgba(255,255,255,0.5)" }}>{r.responded_at ? new Date(r.responded_at).toLocaleTimeString() : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Box>
+        </Box>
+      )}
+
       {visibleResponses.length === 0 && (
         <Box sx={{ gridColumn: "1 / -1", p: 5, borderRadius: 4, bgcolor: "#0f1923", border: "1px dashed rgba(255,255,255,0.12)", textAlign: "center" }}>
           <Typography sx={{ color: "rgba(255,255,255,0.55)", fontSize: 15 }}>
-            No {responseView === "crowd" ? "crowd alert" : "incident"} responses recorded yet.
+            No {responseView === "crowd" ? "crowd alert" : responseView === "sos" ? "SOS" : "incident"} responses recorded yet.
           </Typography>
         </Box>
       )}
@@ -2727,6 +2825,7 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoAnnounce, setAutoAnnounce] = useState(true); // Auto announce toggle - ON by default for voice alerts
   const [responseAnnounce, setResponseAnnounce] = useState(true);
+  const [sosResponseAnnounce, setSosResponseAnnounce] = useState(true);
   const lifeguardNumberRef = useRef(new Map());
   const responseAnnouncedRef = useRef(new Set());
 
@@ -2936,14 +3035,17 @@ export default function App() {
           [response.alert_id]: response,
         }));
       }
-      const responseKey = `${response?.alert_id || "response"}:${response?.status || response?.response_status || "acknowledged"}:${response?.responded_at || response?.timestamp || ""}`;
-      if (responseAnnounce && soundEnabled && !paused && !announcedResponseIdsRef.current.has(responseKey)) {
+      const normalizedResponse = normalizeResponseWithAlert(response, wsAlerts);
+      const responseKey = `${normalizedResponse?.alert_id || "response"}:${normalizedResponse?.status || normalizedResponse?.response_status || "acknowledged"}:${normalizedResponse?.responded_at || normalizedResponse?.timestamp || ""}`;
+      const sosResponse = isEmergencySos(normalizedResponse);
+      const responseVoiceEnabled = sosResponse ? sosResponseAnnounce : responseAnnounce;
+      if (responseVoiceEnabled && soundEnabled && !paused && !announcedResponseIdsRef.current.has(responseKey)) {
         announcedResponseIdsRef.current.add(responseKey);
-        const lifeguardId = String(response?.lifeguard_id || "unknown");
+        const lifeguardId = String(normalizedResponse?.lifeguard_id || "unknown");
         if (!lifeguardNumberRef.current.has(lifeguardId)) {
           lifeguardNumberRef.current.set(lifeguardId, lifeguardNumberRef.current.size + 1);
         }
-        announceLifeguardResponse(response, `Lifeguard ${lifeguardNumberRef.current.get(lifeguardId)}`);
+        announceLifeguardResponse(normalizedResponse, `Lifeguard ${lifeguardNumberRef.current.get(lifeguardId)}`);
       }
     },
     null,
@@ -2964,16 +3066,20 @@ export default function App() {
 
   useEffect(() => {
     const latest = (responseUpdates.recent || []).at(-1);
-    if (!latest || !responseAnnounce || !soundEnabled || paused) return;
-    const key = `${latest.alert_id || "response"}:${latest.response_status || latest.status || "acknowledged"}:${latest.responded_at || latest.timestamp || ""}`;
+    if (!latest || !soundEnabled || paused) return;
+    const normalizedLatest = normalizeResponseWithAlert(latest, alerts.items);
+    const sosResponse = isEmergencySos(normalizedLatest);
+    const responseVoiceEnabled = sosResponse ? sosResponseAnnounce : responseAnnounce;
+    if (!responseVoiceEnabled) return;
+    const key = `${normalizedLatest.alert_id || "response"}:${normalizedLatest.response_status || normalizedLatest.status || "acknowledged"}:${normalizedLatest.responded_at || normalizedLatest.timestamp || ""}`;
     if (responseAnnouncedRef.current.has(key)) return;
     responseAnnouncedRef.current.add(key);
-    const lifeguardId = String(latest.lifeguard_id || "unknown");
+    const lifeguardId = String(normalizedLatest.lifeguard_id || "unknown");
     if (!lifeguardNumberRef.current.has(lifeguardId)) {
       lifeguardNumberRef.current.set(lifeguardId, lifeguardNumberRef.current.size + 1);
     }
-    announceLifeguardResponse(latest, `Lifeguard ${lifeguardNumberRef.current.get(lifeguardId)}`);
-  }, [paused, responseAnnounce, responseUpdates, soundEnabled]);
+    announceLifeguardResponse(normalizedLatest, `Lifeguard ${lifeguardNumberRef.current.get(lifeguardId)}`);
+  }, [alerts, paused, responseAnnounce, responseUpdates, soundEnabled, sosResponseAnnounce]);
 
   const responseForAlert = (alert) => {
     const response = wsResponses[alert.alert_id];
@@ -2989,16 +3095,16 @@ export default function App() {
 
   // Cancel speech immediately when muted or bell turned off
   useEffect(() => {
-    if (!soundEnabled || !autoAnnounce) {
+    if (!soundEnabled || (!autoAnnounce && !sosResponseAnnounce)) {
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     }
-  }, [soundEnabled, autoAnnounce]);
+  }, [soundEnabled, autoAnnounce, sosResponseAnnounce]);
 
-  // Voice alert for emergencies on all zones - ONLY when bell (autoAnnounce) is ON AND sound is enabled
-  useEmergencyVoiceAlert(autoAnnounce && soundEnabled ? alerts.items : null, soundEnabled && autoAnnounce && !paused, openZone, paused);
+  // SOS alerts use their own voice control; other emergencies use the incident announcer.
+  useEmergencyVoiceAlert(alerts.items, soundEnabled && !paused, openZone, paused, autoAnnounce, sosResponseAnnounce);
   
-  // Zone-specific alerts when a zone modal is open (plays when zone is open AND sound enabled)
-  useEmergencyVoiceAlert(openZone && soundEnabled ? modalAlerts.items : null, soundEnabled && !paused && !modalPaused && !!openZone, openZone, paused || modalPaused);
+  // Zone-specific alerts follow the same independent incident and SOS controls.
+  useEmergencyVoiceAlert(openZone ? modalAlerts.items : null, soundEnabled && !paused && !modalPaused && !!openZone, openZone, paused || modalPaused, autoAnnounce, sosResponseAnnounce);
 
   // Announce zone status when opening a zone (only once per zone open)
   // This always works when a zone is opened, regardless of bell toggle
@@ -3023,7 +3129,7 @@ export default function App() {
       
       const emergencyAlerts = (modalAlerts.items || []).filter((a) => {
         const l = String(a.label || "").toLowerCase();
-        return l.includes("drown") || l.includes("emerg");
+        return !isEmergencySos(a) && (l.includes("drown") || l.includes("emerg"));
       });
       
       let message;
@@ -3052,7 +3158,7 @@ export default function App() {
       const allAlerts = alerts.items || [];
       const drowningAlerts = allAlerts.filter(a => {
         const l = String(a.label || "").toLowerCase();
-        return l.includes("drown") || l.includes("emerg");
+        return !isEmergencySos(a) && (l.includes("drown") || l.includes("emerg"));
       });
       
       // Get zones with drowning
@@ -3265,6 +3371,28 @@ export default function App() {
               }}
             >
               <RecordVoiceOverIcon sx={{ fontSize: 22 }} />
+            </IconButton>
+          </Tooltip>
+
+          <Tooltip title={sosResponseAnnounce ? "Turn off SOS response announcements" : "Turn on SOS response announcements"}>
+            <IconButton
+              onClick={() => {
+                setSosResponseAnnounce((enabled) => {
+                  if (enabled && "speechSynthesis" in window) window.speechSynthesis.cancel();
+                  return !enabled;
+                });
+              }}
+              sx={{
+                color: sosResponseAnnounce && soundEnabled ? "#f87171" : "rgba(255,255,255,0.35)",
+                bgcolor: sosResponseAnnounce && soundEnabled ? "rgba(248,113,113,0.12)" : "rgba(255,255,255,0.06)",
+                border: `1.5px solid ${sosResponseAnnounce && soundEnabled ? "rgba(248,113,113,0.35)" : "rgba(255,255,255,0.1)"}`,
+                borderRadius: "12px",
+                width: 46,
+                height: 46,
+                "&:hover": { color: "#f87171", bgcolor: "rgba(248,113,113,0.16)" },
+              }}
+            >
+              <WarningAmberIcon sx={{ fontSize: 22 }} />
             </IconButton>
           </Tooltip>
 
