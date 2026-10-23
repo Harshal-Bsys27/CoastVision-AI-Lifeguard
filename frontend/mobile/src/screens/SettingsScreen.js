@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ScrollView, StyleSheet, View, Image, Modal, TouchableOpacity, useWindowDimensions } from "react-native";
+import { ScrollView, StyleSheet, View, Image, Modal, TouchableOpacity, Switch, useWindowDimensions } from "react-native";
 import { ActivityIndicator, Button, Snackbar, Text, TextInput, SegmentedButtons } from "react-native-paper";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useIsFocused } from "@react-navigation/native";
@@ -30,7 +30,16 @@ function createFallbackAvatarUri(name = "LF") {
 }
 
 function resolveAvatarUri(profile, baseUrl) {
-  const candidate = profile?.avatar_thumb_url || profile?.avatar_url || profile?.avatar_thumb || profile?.avatar;
+  const candidate =
+    profile?.avatar_thumb_url ||
+    profile?.avatar_thumb ||
+    profile?.avatar_url ||
+    profile?.avatar ||
+    profile?.avatarUrl ||
+    profile?.photo_url ||
+    profile?.photo ||
+    profile?.avatar_thumb_url ||
+    profile?.avatar_thumb;
   if (!candidate || typeof candidate !== "string") {
     return null;
   }
@@ -63,6 +72,12 @@ function resolveAvatarUri(profile, baseUrl) {
   return normalizedBase ? `${normalizedBase}/${candidate.replace(/^\/+/, "")}` : candidate;
 }
 
+function addAvatarCacheKey(uri, lifeguardId) {
+  if (!uri || !lifeguardId || !/^https?:\/\//i.test(uri)) return uri;
+  const separator = uri.includes("?") ? "&" : "?";
+  return `${uri}${separator}cv_lifeguard=${encodeURIComponent(String(lifeguardId))}`;
+}
+
 export default function SettingsScreen() {
   const { width } = useWindowDimensions();
   const isWide = width >= 920;
@@ -84,6 +99,8 @@ export default function SettingsScreen() {
     clearConnection,
     streamQuality,
     saveStreamQuality,
+    alertPreferences,
+    updateAlertPreference,
   } = useApiContext();
   const isFocused = useIsFocused();
   const [urlInput, setUrlInput] = useState(baseUrl);
@@ -97,7 +114,7 @@ export default function SettingsScreen() {
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const fallbackAvatarUri = useMemo(() => createFallbackAvatarUri(lifeguard?.name || lifeguard?.id || "LF"), [lifeguard?.name, lifeguard?.id]);
   const avatarUri = useMemo(
-    () => resolveAvatarUri(lifeguard, baseUrl),
+    () => addAvatarCacheKey(resolveAvatarUri(lifeguard, baseUrl), lifeguard?.id),
     [baseUrl, lifeguard?.avatar, lifeguard?.avatar_thumb, lifeguard?.avatar_url, lifeguard?.avatar_thumb_url, lifeguard?.name, lifeguard?.id]
   );
   const isRemoteAvatarUri = typeof avatarUri === "string" && /^(https?:\/\/)/i.test(avatarUri);
@@ -243,6 +260,7 @@ export default function SettingsScreen() {
                         key={displayAvatarUri}
                         source={{ uri: displayAvatarUri }}
                         style={styles.avatar}
+                        onLoad={() => setAvatarLoadError(false)}
                         onError={() => {
                           setAvatarLoadError(true);
                         }}
@@ -289,7 +307,7 @@ export default function SettingsScreen() {
                   style={styles.uploadButton}
                   contentStyle={styles.actionContent}
                 >
-                  Refresh Photo
+                  Refresh Profile Photo
                 </Button>
               </View>
               <View style={styles.profileDetails}>
@@ -406,6 +424,30 @@ export default function SettingsScreen() {
             Current: {streamQuality} frames per second
           </Text>
         </View>
+
+        <View style={styles.sectionCard}>
+          <Text style={styles.heading}>Alert Preferences</Text>
+          <Text style={styles.help}>Choose how this lifeguard device should notify you about emergency and drowning alerts.</Text>
+          {[
+            ["voiceAnnouncements", "Voice announcements", "Read emergency alerts aloud"],
+            ["vibration", "Vibration", "Vibrate for emergency and drowning alerts"],
+            ["alertSound", "Alert sound", "Allow audible alert cues"],
+          ].map(([key, title, description]) => (
+            <View key={key} style={styles.preferenceRow}>
+              <View style={styles.preferenceText}>
+                <Text style={styles.preferenceTitle}>{title}</Text>
+                <Text style={styles.preferenceDescription}>{description}</Text>
+              </View>
+              <Switch
+                value={Boolean(alertPreferences[key])}
+                onValueChange={(value) => updateAlertPreference(key, value)}
+                trackColor={{ false: colors.border, true: "rgba(53,214,195,0.45)" }}
+                thumbColor={alertPreferences[key] ? colors.primary : "#94a3b8"}
+                accessibilityLabel={title}
+              />
+            </View>
+          ))}
+        </View>
       </ScrollView>
 
       <Snackbar visible={Boolean(message)} onDismiss={() => setMessage("")} duration={3000}>
@@ -486,6 +528,29 @@ const styles = StyleSheet.create({
   },
   segmentButtons: {
     marginBottom: spacing.md,
+  },
+  preferenceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.md,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(148,163,184,0.14)",
+  },
+  preferenceText: {
+    flex: 1,
+  },
+  preferenceTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: "800",
+  },
+  preferenceDescription: {
+    color: colors.textMuted,
+    fontSize: 12,
+    marginTop: 3,
+    lineHeight: 18,
   },
   input: {
     backgroundColor: colors.surface,
@@ -674,4 +739,3 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
 });
-

@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useIsFocused } from "@react-navigation/native";
 import { logPollFailure } from "../utils/logger";
+
+const responseCache = new Map();
+
+function persistCache(cacheKey, data) {
+  if (!cacheKey) return;
+  const cached = { data, timestamp: Date.now() };
+  responseCache.set(cacheKey, cached);
+  AsyncStorage.setItem(`coastvision_api_cache:${cacheKey}`, JSON.stringify(cached)).catch(() => {});
+}
 
 const FRIENDLY_MESSAGES = {
   "crowd-alerts": "Unable to fetch crowd alerts. Retrying...",
@@ -26,19 +36,30 @@ export function usePollApi(
   enabled = true,
   initialData = null,
   debugName = "api",
-  { keepPreviousDataOnError = true } = {}
+  {
+    keepPreviousDataOnError = true,
+    cacheKey = "",
+    cacheTtlMs = 30000,
+    allowStaleCache = false,
+  } = {}
 ) {
   const isFocused = useIsFocused();
-  const [data, setData] = useState(initialData);
-  const [loading, setLoading] = useState(Boolean(enabled));
+  const cached = cacheKey ? responseCache.get(cacheKey) : null;
+  const hasFreshCache = cached && Date.now() - cached.timestamp < cacheTtlMs;
+  const hasUsableCache = cached && (hasFreshCache || allowStaleCache);
+  const [data, setData] = useState(hasUsableCache ? cached.data : initialData);
+  const [loading, setLoading] = useState(Boolean(enabled) && !hasUsableCache);
   const [error, setError] = useState(null);
   const fetcherRef = useRef(fetcher);
+  const initialDataRef = useRef(initialData);
   fetcherRef.current = fetcher;
+  initialDataRef.current = initialData;
 
   const refresh = useCallback(async () => {
     try {
       const result = await fetcherRef.current();
       setData(result);
+      persistCache(cacheKey, result);
       setError(null);
       return result;
     } catch (err) {
@@ -52,7 +73,35 @@ export function usePollApi(
     } finally {
       setLoading(false);
     }
-  }, [debugName, initialData, keepPreviousDataOnError]);
+  }, [cacheKey, debugName, initialData, keepPreviousDataOnError]);
+
+  useEffect(() => {
+    const nextCached = cacheKey ? responseCache.get(cacheKey) : null;
+    const nextHasFreshCache = nextCached && Date.now() - nextCached.timestamp < cacheTtlMs;
+    const nextHasUsableCache = nextCached && (nextHasFreshCache || allowStaleCache);
+    setData(nextHasUsableCache ? nextCached.data : initialDataRef.current);
+    setLoading(Boolean(enabled) && !nextHasUsableCache);
+    setError(null);
+  }, [allowStaleCache, cacheKey, cacheTtlMs, enabled]);
+
+  useEffect(() => {
+    if (!cacheKey || responseCache.has(cacheKey)) return undefined;
+    let active = true;
+    AsyncStorage.getItem(`coastvision_api_cache:${cacheKey}`)
+      .then((stored) => {
+        if (!active || !stored) return;
+        const cachedResponse = JSON.parse(stored);
+        if (Date.now() - cachedResponse.timestamp < cacheTtlMs || allowStaleCache) {
+          responseCache.set(cacheKey, cachedResponse);
+          setData(cachedResponse.data);
+          setLoading(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [allowStaleCache, cacheKey, cacheTtlMs]);
 
   useEffect(() => {
     if (!enabled || !isFocused) return undefined;
@@ -67,6 +116,7 @@ export function usePollApi(
         const result = await fetcherRef.current();
         if (active) {
           setData(result);
+          persistCache(cacheKey, result);
           setError(null);
           setLoading(false);
         }
@@ -94,8 +144,7 @@ export function usePollApi(
       if (timer) clearInterval(timer);
       sub.remove();
     };
-  }, [debugName, enabled, intervalMs, isFocused]);
+  }, [cacheKey, debugName, enabled, intervalMs, isFocused]);
 
   return { data, loading, error, refresh };
 }
-
