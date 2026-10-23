@@ -18,7 +18,11 @@ export function filterZones(zones, assignedZones) {
 export function filterAlerts(alerts, assignedZones) {
   if (!Array.isArray(alerts)) return [];
   if (!hasZoneRestriction(assignedZones)) return alerts;
-  return alerts.filter((alert) => isZoneAllowed(alert.zone, assignedZones));
+  return alerts.filter(
+    (alert) =>
+      String(alert?.category || "").toLowerCase() === "emergency_sos" ||
+      isZoneAllowed(alert.zone, assignedZones)
+  );
 }
 
 export function filterAnalysis(analysis, assignedZones) {
@@ -53,4 +57,3 @@ export function filterByZoneField(items, assignedZones, getZoneId = (item) => it
   if (!hasZoneRestriction(assignedZones)) return items;
   return items.filter((item) => isZoneAllowed(getZoneId(item), assignedZones));
 }
-

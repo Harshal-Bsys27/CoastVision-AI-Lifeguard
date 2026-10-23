@@ -2,6 +2,7 @@ export const STORAGE_API_URL_KEY = "coastvision_api_url";
 export const STORAGE_SESSION_TOKEN_KEY = "coastvision_session_token";
 export const STORAGE_LIFEGUARD_KEY = "coastvision_lifeguard";
 export const STORAGE_STREAM_QUALITY_KEY = "coastvision_stream_quality";
+export const STORAGE_ALERT_PREFERENCES_KEY = "coastvision_alert_preferences";
 
 export const POLL_HEALTH_MS = 8000;
 export const POLL_ZONES_MS = 3000;
@@ -39,8 +40,8 @@ export const LOG_FILTER_TABS = [
   { id: "all", label: "All" },
   { id: "alerts", label: "Alerts" },
   { id: "crowd", label: "Crowd" },
+  { id: "sos", label: "SOS" },
   { id: "responses", label: "Responses" },
 ];
 
 export const LIFEGUARD_ZONE_IDS = ["1", "2", "3", "4"];
-

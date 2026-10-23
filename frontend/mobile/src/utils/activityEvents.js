@@ -3,6 +3,7 @@ import { isDrowningAlert } from "./format";
 export const EVENT_CATEGORIES = {
   CROWD_INCREASE: "crowd_increase",
   HIGH_CROWD_ALERT: "high_crowd_alert",
+  EMERGENCY_SOS: "emergency_sos",
   CROWD_DECREASE: "crowd_decrease",
   SAFE_RESTORED: "safe_restored",
   LIFEGUARD_RESPONSE: "lifeguard_response",
@@ -68,25 +69,58 @@ export function crowdAlertsToEvents(crowdAlerts = []) {
   });
 }
 
+export function sosAlertsToEvents(alerts = []) {
+  return alerts
+    .filter((alert) => String(alert?.category || "").toLowerCase() === EVENT_CATEGORIES.EMERGENCY_SOS)
+    .map((alert, index) => {
+      const alertId = alert.alert_id || alert.event_id || `sos_${alert.zone}_${alert.timestamp || index}`;
+      const lifeguard = alert.created_by_number
+        ? `Lifeguard ${alert.created_by_number}`
+        : alert.created_by_name || "A lifeguard";
+      return makeEvent({
+        id: `sos-${alertId}`,
+        category: EVENT_CATEGORIES.EMERGENCY_SOS,
+        title: "Emergency SOS",
+        zone: alert.zone,
+        timestamp: parseTimestamp(alert.ts_utc || alert.timestamp),
+        severity: "high",
+        subtitle: `${lifeguard} activated SOS · ${alert.response_status || "pending"}`,
+        icon: "alarm-light",
+        source: "sos",
+        respondable: true,
+        alertId,
+      });
+    });
+}
+
 export function responsesToEvents(responses = []) {
   return responses.map((row, index) => {
     const status = String(row.response_status || row.status || "acknowledged").replace(/_/g, " ");
     const responseTime = row.response_time_seconds ?? "?";
     const alertKey = row.alert_id || row.event_id || `${row.zone || "zone"}-${row.responded_at || row.timestamp || index}`;
     const rawCategory = String(row.category || "").toLowerCase();
-    const isCrowdResponse = rawCategory.includes("crowd") || String(row.alert_id || "").startsWith("crowd_");
-    const category = isCrowdResponse ? EVENT_CATEGORIES.HIGH_CROWD_ALERT : EVENT_CATEGORIES.LIFEGUARD_RESPONSE;
+    const isSosResponse =
+      rawCategory === EVENT_CATEGORIES.EMERGENCY_SOS ||
+      String(row.alert_id || row.event_id || "").toLowerCase().startsWith("sos_");
+    const isCrowdResponse =
+      !isSosResponse &&
+      (rawCategory.includes("crowd") || String(row.alert_id || row.event_id || "").toLowerCase().startsWith("crowd_"));
+    const category = isSosResponse
+      ? EVENT_CATEGORIES.EMERGENCY_SOS
+      : isCrowdResponse
+        ? EVENT_CATEGORIES.HIGH_CROWD_ALERT
+        : EVENT_CATEGORIES.LIFEGUARD_RESPONSE;
     return makeEvent({
       id: `response-${String(alertKey)}-${row.zone || "zone"}-${row.responded_at || row.timestamp || index}`,
       category,
-      title: isCrowdResponse ? "High Crowd Alert" : "Lifeguard Response",
+      title: isSosResponse ? "Emergency SOS" : isCrowdResponse ? "High Crowd Alert" : "Lifeguard Response",
       zone: row.zone,
       timestamp: parseTimestamp(row.timestamp || row.responded_at),
-      severity: isCrowdResponse ? "high" : "success",
+      severity: isSosResponse || isCrowdResponse ? "high" : "success",
       subtitle: row.lifeguard_name
         ? `${row.lifeguard_name} · ${status} · ${responseTime}s`
         : `${status} · ${responseTime}s response time`,
-      icon: isCrowdResponse ? "account-group" : "shield-check",
+      icon: isSosResponse ? "alarm-light" : isCrowdResponse ? "account-group" : "shield-check",
       source: "response",
       status,
       alertId: row.alert_id || row.event_id || null,
@@ -99,7 +133,7 @@ export function drowningAlertsToEvents(alerts = []) {
     .filter(isDrowningAlert)
     .map((alert, index) =>
       makeEvent({
-        id: alert.event_id || `drown-${alert.zone}-${alert.ts_utc || index}`,
+        id: `drown-${alert.alert_id || alert.event_id || `${alert.zone}-${alert.ts_utc || index}`}`,
         category: EVENT_CATEGORIES.DROWNING_ALERT,
         title: "Drowning Risk Detected",
         zone: alert.zone,
@@ -237,6 +271,10 @@ export function filterActivityEvents(events, filterId) {
     );
   }
 
+  if (filterId === "sos") {
+    return events.filter((event) => event.category === EVENT_CATEGORIES.EMERGENCY_SOS);
+  }
+
   if (filterId === "crowd") {
     return events.filter((event) =>
       event.source === "crowd" &&
@@ -269,4 +307,3 @@ export function getEventSeverityColor(event, colors) {
       return colors.textMuted;
   }
 }
-
