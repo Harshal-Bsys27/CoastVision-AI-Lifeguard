@@ -26,6 +26,8 @@ This project combines a Python Flask backend, Ultralytics YOLO-based detection, 
 - [How It Works](#how-it-works)
 - [Quick Start](#quick-start)
 - [Environment Variables](#environment-variables)
+- [Future Supabase Integration](#future-supabase-integration)
+- [Production Roadmap](#production-roadmap)
 - [Key API Endpoints](#key-api-endpoints)
 - [Documentation](#documentation)
 - [Future Enhancements](#future-enhancements)
@@ -244,6 +246,8 @@ COASTVISION/
 
 This structure reflects the actual system flow: model assets and training data support inference, backend handles alerts and API services, web dashboard provides monitoring and analytics, and the mobile app supports lifeguard response and live operational awareness.
 
+> **Current persistence:** The backend currently uses local JSON/CSV files and in-memory runtime state for several records. Supabase and production deployment described below are plans, not currently configured services.
+
 ---
 
 ## How It Works
@@ -321,6 +325,87 @@ The backend uses environment configuration for inference and video processing be
 | `COASTVISION_INFER_EVERY` | Infer every Nth frame | `2` |
 | `COASTVISION_MAX_DET` | Maximum detection boxes per frame | `100` |
 | `COASTVISION_MAX_SIDE` | Resize guard for large frames | `960` |
+
+---
+
+## Future Supabase Integration
+
+Supabase is a planned persistence and identity layer. It is **not currently required to run CoastVision**. The intended design keeps the Python backend responsible for video ingestion, YOLO inference, and alert decisions; Supabase would provide durable application data and selected managed services.
+
+```mermaid
+flowchart LR
+    A[Camera / video source] --> B[CoastVision Python backend]
+    B --> C[YOLO inference and alert engine]
+    C --> D[Supabase Postgres]
+    C --> E[Supabase Storage: snapshots and media]
+    D --> F[Backend REST and realtime events]
+    F --> G[Web dashboard]
+    F --> H[Mobile lifeguard app]
+    G --> I[Authenticated CoastVision API]
+    H --> I
+    I --> D
+```
+
+### Proposed responsibilities
+
+- **Supabase Postgres:** Store organizations/sites, zones, video-source metadata, lifeguard profiles and assignments, alerts, response events, and audit records.
+- **Supabase Auth:** Provide managed identity for administrators and lifeguards if it fits the final sign-in workflow. The backend must still authorize each action against the user's role and organization/site assignments.
+- **Supabase Storage:** Store alert snapshots and approved profile media. Keep large continuous video streams in a dedicated streaming/media service rather than treating object storage as a live video transport.
+- **Supabase Realtime:** Optionally notify clients of committed alert or response changes. The backend remains the source of truth for AI detections and operational state.
+
+### Safe migration sequence
+
+1. Define and review a relational schema, including organization/site ownership, foreign keys, indexes, timestamps, and response-event history.
+2. Add a repository/data-access layer in the backend so routes and detection workers do not depend directly on Supabase-specific calls.
+3. Migrate JSON/CSV data with an idempotent import tool, validation totals, duplicate checks, and a documented backup/rollback procedure.
+4. Run file and database persistence in parallel in a staging environment; compare results before switching reads and writes.
+5. Move production traffic only after response transitions, alert delivery, reconnect behavior, and recovery have been tested.
+
+### Security requirements
+
+- Keep Supabase service-role credentials on the backend only; never bundle them into the web or mobile application.
+- Store credentials in deployment secrets or environment configuration, not in source control.
+- Enable Row Level Security for client-accessible tables and scope policies to the authenticated user and organization/site.
+- Prefer backend-mediated writes for safety-critical alerts and response transitions; validate permissions and state transitions server-side.
+- Use separate development, staging, and production projects, with least-privilege keys and a credential-rotation procedure.
+- Define retention, backup, deletion, and access-audit policies before storing identifiable or sensitive footage.
+
+---
+
+## Production Roadmap
+
+Production deployment is a future phase. The current Quick Start is for local development and should not be treated as a hardened public deployment.
+
+### Phase 1 — Stabilize the application
+
+- Add automated backend, web, and mobile checks for login, assigned-zone access, alert delivery, and the complete response lifecycle.
+- Add integration tests for duplicate/out-of-order responses, reconnects, and multiple lifeguards handling the same alert.
+- Establish detection quality measurements across representative lighting, weather, camera angles, and water conditions.
+- Keep a human responder in the decision loop; AI alerts are decision support, not a substitute for emergency procedures.
+
+### Phase 2 — Externalize and secure data
+
+- Implement and verify the Supabase/database migration described above.
+- Move local-only session state and critical alert/response records to durable storage.
+- Add role-based access, tenant/site isolation, audit trails, data retention rules, and tested backup restoration.
+- Store media outside the application container and restrict access to snapshots and video sources.
+
+### Phase 3 — Deploy safely
+
+- Package the backend and frontends with reproducible builds; deploy inference on hardware with supported GPU resources or a measured CPU fallback.
+- Separate video ingest/inference from public API serving where load requires it; use a media gateway for RTSP/RTMP ingest and WebRTC or HLS playback.
+- Put public services behind HTTPS and a reverse proxy; configure strict CORS, request limits, health checks, and secret management.
+- Use separate staging and production environments, controlled database migrations, and a rollback plan for every release.
+- Avoid exposing camera URLs or unauthenticated media endpoints publicly.
+
+### Phase 4 — Operate and improve
+
+- Centralize structured logs, metrics, error reporting, alert-delivery health, inference latency, and stream availability.
+- Define on-call ownership, incident response procedures, service-level objectives, and capacity limits per site.
+- Test failover, database restore, network loss, stream reconnection, and degraded-mode behavior.
+- Review model performance and false-positive/false-negative rates regularly before expanding to new sites.
+
+Track implementation progress in [docs/ROADMAP_ENTERPRISE.md](docs/ROADMAP_ENTERPRISE.md). This README roadmap describes intended work; it does not claim that production controls or Supabase integration are already available.
 
 ---
 
