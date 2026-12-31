@@ -5,16 +5,29 @@
 **Working directory**
 
 - `/C:/Users/HARSHAL BARHATE/OneDrive/Desktop/COASTVISION`
-- Git branch: `main`
+- Git branch: `feature/supabase-lifeguard-app`
 - Current worktree has pre-existing modifications in:
   - `frontend/mobile/App.js`
   - `frontend/mobile/app.json`
   - `frontend/mobile/package-lock.json`
   - `frontend/mobile/package.json`
   - `frontend/mobile/src/context/ApiContext.js`
-  - `frontend/mobile/start-tunnel.ps1`
 
 No implementation changes should overwrite or revert these files. They must be reviewed and integrated carefully.
+
+**Progress update (2026-12-31)**
+
+- Local Supabase is running; both local migrations are applied and all 14 database tests pass (7 access/RLS tests and 7 invitation-acceptance tests).
+- The hosted CoastVision project was linked after explicit approval, and the access-foundation migration was applied there. The invitation migration and Edge Function have not been deployed. Remote schema lint passes; the last hosted dry run reported no pending migrations.
+- The hosted database currently has schema only: no organization, staff account, or operational data has been provisioned.
+- The existing dashboard now has a Supabase-admin email invitation view. The Edge Function verifies admin access, stores invitees as suspended, and the acceptance RPC atomically activates the profile, assigns its selected zones, and marks the invitation accepted. Hosted redirect, SMTP, organization, and first-admin setup remain pending.
+- A separate bare React Native 0.89.1 project has been scaffolded at `coastvision-mobile/`. It now has an invite-first Supabase email/password login, Android secure session storage, active staff-profile checks, and an RLS-filtered assigned-zone list. Feature parity beyond sign-in and zone listing remains pending.
+- The mobile app's publishable key is configured in the ignored local `.env`, and its login bundle now compiles against the hosted project. The hosted database still has no organization or staff profile, so a valid invited Supabase Auth account and staff provisioning are required before sign-in can succeed.
+- Android API 37.0, Build-Tools 37.0.0, NDK 28.2.13676358, and JDK 17 are installed. The Motorola Edge 40 Neo is connected over USB.
+- The updated debug APK builds and installs successfully. A normal path build hit Windows' 260-character path limit, so builds use a temporary `subst` drive mapping; `ANDROID_HOME` is set in the build process.
+- The mobile deep-link invitation-acceptance changes have not yet been rebuilt or tested on the connected device.
+- The debug APK is a development build and requires Metro. Run `npx react-native start --reset-cache` and forward port 8081 with `adb reverse tcp:8081 tcp:8081`; a standalone release APK must bundle the JavaScript. Metro cache must be reset when Babel configuration changes.
+- The original Expo app and its pre-existing edits remain untouched.
 
 **Existing CoastVision state**
 
@@ -29,12 +42,13 @@ The repository already contains a functional prototype rather than a production-
 - `frontend/shared/api.js`: shared API helper.
 - `frontend/legacy_te_proj/`: older prototype and Streamlit assets.
 - `frontend/mobile/android/`: partial/generated Android directory state exists, but the mobile package is still configured for Expo and README instructions still require Expo Go.
+- `coastvision-mobile/`: separate bare React Native app with Supabase sign-in and assigned-zone scaffolding; credentials, staff provisioning, and operational feature parity remain pending.
 - `LifeguardApp/android/`: separate Android area may be an incomplete or generated app and must not be reused or merged without review.
 - `data/`: runtime alerts, lifeguard JSON, annotations, frames, and logs are data stores in the current implementation.
 - `docs/`: existing system design, integration, websocket, and roadmap documentation.
 - `models/`, `runs/`, `dataset/`, `yolo*.pt`: existing AI assets.
 
-The repository has no discovered Supabase configuration, migration directory, `schema.sql`, Supabase client package, authentication role model, or RLS implementation.
+Initial repository discovery found no Supabase configuration, migration directory, Supabase client package, authentication role model, or RLS implementation. Local and hosted Supabase configuration, the first migration, and RLS tests have since been added.
 
 **Backend persistence findings**
 
@@ -42,14 +56,14 @@ Current lifeguards, sessions, alerts, response times, crowd thresholds, and some
 
 **Authentication findings**
 
-The current lifeguard sign-in uses a phone-number flow and a session token stored as application state. The web dashboard does not currently provide a Supabase authentication system. There is no server-side staff role model or RLS evidence.
+At discovery, the lifeguard sign-in used a phone-number flow and a session token stored as application state, and the web dashboard had no Supabase authentication. The new mobile app now uses Supabase email/password auth, stores its session through Android secure storage, verifies an active staff profile, and loads only zones allowed by RLS. It still needs a local publishable key and provisioned hosted staff profile; the existing dashboard remains outside this integration.
 
 **Frontend findings**
 
 - Web: Vite, React, Material UI, Chart.js, HLS.js, Socket.IO client, and no Next.js App Router.
 - Mobile: Expo package with React Native dependencies, `app.json`, React Navigation, AsyncStorage, and existing mobile operational screens.
-- No test directories or test scripts were found for web or mobile.
-- No environment template (`.env.example`) was found in CoastVision.
+- The new bare mobile app has a Jest smoke test and TypeScript/lint checks; the prototype Expo app has not been changed.
+- The bare mobile app now has a `.env.example`; its real `.env` is ignored and must not contain a service-role key.
 - The root `.env` exists and contains only key names for Telegram and local CUDA configuration; no Supabase credentials were found.
 
 **Existing TODO/build-risk findings**
@@ -58,8 +72,8 @@ The current lifeguard sign-in uses a phone-number flow and a session token store
 - The mobile README and scripts still direct users to Expo Go.
 - The current package versions should be validated before reuse.
 - The Flask backend has broad file-based and in-memory state.
-- No migration/seed/test tooling was found.
-- `LifeguardApp/android/` and `frontend/mobile/android/` are ambiguous and should be separately inventoried before an Android implementation is chosen.
+- At initial discovery, no migration/seed/test tooling was found; Supabase CLI migrations and a pgTAP RLS test are now present.
+- `LifeguardApp/android/` and `frontend/mobile/android/` are separate legacy areas; the new bare app is scaffolded at `coastvision-mobile/` and will not reuse them.
 
 **NMD reference discovery**
 
@@ -80,61 +94,32 @@ No NMD application source or logistics domain model will be imported into CoastV
 
 ## 2. Project Separation Decision
 
-Keep CoastVision in this repository initially, but isolate new production work in dedicated `coastvision-web`, `coastvision-mobile`, and `supabase` workspaces. Do not share package manifests or Supabase configuration with NMD.
+Keep CoastVision in this repository and develop only on the `feature/supabase-lifeguard-app` branch. Do not use the NMD repository or its Supabase project.
 
-The new implementation will preserve existing prototype directories for migration/reference and gradually replace or retire them. If a new repository is safer once implementation access and ownership are confirmed, the plan is to use:
+Preserve the current Flask/YOLO backend, Vite dashboard, and Expo mobile application while building a separate bare React Native Android app and CoastVision-only Supabase migrations:
 
 ```text
-coastvision/
-  coastvision-web/
-  coastvision-mobile/
+COASTVISION/
+  frontend/
+    web/                  # Existing dashboard; keep working and integrate incrementally
+    mobile/               # Existing Expo app; preserve as prototype/reference
+  coastvision-mobile/     # New bare React Native Android app
   supabase/
   docs/
   .env.example
 ```
 
-No monorepo merge or repository move will happen before explicit approval.
+No new Git repository, branch merge, web rewrite, or removal of the Expo prototype is in scope without explicit approval.
 
 ## 3. Recommended Web Structure
 
-Use Next.js App Router with TypeScript and Tailwind CSS. Recommended structure:
+Keep `frontend/web/` as the existing React + Vite dashboard. Add Supabase authentication and realtime features incrementally without replacing the dashboard framework or breaking current video/analytics behavior. Use the existing dashboard for staff beach/zone administration and lifeguard assignments.
 
-```text
-coastvision-web/
-  app/
-    (auth)/
-    (staff)/
-      dashboard/
-      incidents/
-      hazards/
-      patrols/
-      shifts/
-      beaches/
-      equipment/
-      people/
-      reports/
-      settings/
-    api/                 # only server-side privileged operations
-  components/
-    layout/
-    navigation/
-    forms/
-    realtime/
-  lib/
-    supabase/
-    auth/
-    validation/
-  hooks/
-  types/
-  tests/
-  public/
-```
-
-The staff UI will adapt AppShell, breadcrumb, notification, profile, theme, toast, loading, and error patterns. NMD branding and logistics copy will not be reused.
+Do not introduce a new Next.js app unless an identified requirement cannot be met in the existing dashboard and the user approves that change.
 
 ## 4. Recommended Mobile Structure
 
-Replace the Expo-Go workflow with a bare React Native CLI Android application:
+Add a new bare React Native CLI Android application in `coastvision-mobile/`. Keep `frontend/mobile/` and its Expo configuration unchanged during initial implementation and migration:
 
 ```text
 coastvision-mobile/
@@ -157,7 +142,7 @@ coastvision-mobile/
   .env.example
 ```
 
-Android is the required initial target. iOS scaffolding or push notification support will not be added unless separately approved.
+Android is the required initial target. Build a standalone debug APK first; configure release signing and push notifications in later milestones after the core flow is verified.
 
 ## 5. Database Architecture
 
@@ -332,7 +317,7 @@ Migration happens in stages:
 7. Preserve prototype routes until parity is verified.
 8. Export/backup and provide rollback guidance before any linked database change.
 
-No hosted database or migration status change occurs until approval and credentials are available. No reset or data modification is allowed without explicit authorization.
+The first hosted access-foundation migration was applied after explicit approval. Any subsequent hosted migration, reset, seed, or data change still requires explicit authorization and a reviewed migration status.
 
 ## 16. Environment Variables
 
@@ -340,15 +325,16 @@ Create separate templates:
 
 **Web**
 
-- `NEXT_PUBLIC_SUPABASE_URL`
-- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-- `NEXT_PUBLIC_APP_URL`
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_ANON_KEY`
+- `VITE_APP_URL`
 - Optional server-only provider credentials.
 
 **Mobile**
 
 - `SUPABASE_URL`
 - `SUPABASE_ANON_KEY`
+- `API_BASE_URL` for the Flask video/detection service.
 - Optional public API endpoint values.
 
 **Supabase/server**
@@ -373,27 +359,27 @@ APK scripts will use:
 
 ## 18. Milestones
 
-1. Scaffold the isolated Next.js staff application.
-2. Scaffold the bare React Native Android application.
-3. Initialize separate Supabase local configuration and core migrations.
-4. Implement auth, staff profiles, roles, organization/beach scope, and RLS.
-5. Implement beaches, zones, shifts, patrols, and staff assignments.
-6. Implement incident lifecycle, rescue/medical timelines, reassignment, and audit history.
-7. Implement private evidence uploads and signed URLs.
-8. Implement Supabase Realtime and polling fallbacks.
-9. Integrate the existing YOLO detection service safely.
+1. Initialize CoastVision-only Supabase configuration and ordered migrations.
+2. Implement auth, staff profiles, roles, organization/beach scope, and RLS.
+3. Integrate the existing Vite staff dashboard incrementally without breaking its current workflows.
+4. Implement beaches, zones, shifts, patrols, and lifeguard assignments.
+5. Implement incident lifecycle, rescue/medical timelines, reassignment, and audit history.
+6. Implement private evidence uploads and signed URLs.
+7. Implement Supabase Realtime and polling fallbacks.
+8. Integrate the existing YOLO detection service safely.
+9. Add the separate bare React Native Android app and test authentication/assigned zones.
 10. Implement focused web/mobile tests and migration tests.
-11. Verify production web build and Android APK.
-12. Provide staged migration, rollback, deployment, and operations documentation.
+11. Verify dashboard behavior and Android debug APK.
+12. Add push notifications/release signing and document deployment/rollback after core flow passes.
 
 ## 19. Explicit Assumptions
 
-- A new CoastVision Supabase project or credentials will be provided.
-- The staff web app does not need to preserve Vite route/component behavior.
+- A hosted CoastVision project now exists; credentials must remain outside source control, and no secret/service-role key may be placed in browser or mobile configuration.
+- Preserve the existing Vite staff dashboard and its current operational workflows; integrate incrementally.
 - Bare React Native CLI is preferred over Expo because standalone APK and Expo Go independence are explicit requirements.
 - Public status access is disabled until approved.
 - Push notifications, background location, and geofencing are not in the initial implementation.
-- Email/password or organization-managed identity is preferred; a final sign-in provider choice is still needed.
+- Invite-first email/password sign-in is the chosen initial identity flow; public self-sign-up stays disabled.
 - Existing JSON/CSV data is retained as a migration source and not trusted as live production truth.
 - The initial content source is the existing prerecorded MP4 or zone-video workflow.
 - The existing YOLO model and Flask processing service remain the camera/detection engine.
