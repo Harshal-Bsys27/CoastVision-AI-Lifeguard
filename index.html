@@ -80,6 +80,7 @@
       event.preventDefault();
       const password = document.querySelector("#password").value;
       if (password !== document.querySelector("#confirm").value) return show("The passwords do not match.");
+      if (password.length < 8) return show("Choose a password with at least 8 characters.");
       submit.disabled = true;
       try {
         const { data: sessionData } = await supabase.auth.getSession();
